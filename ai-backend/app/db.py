@@ -148,8 +148,11 @@ def clear_cart(cart_id: int) -> None:
     _execute(sb().table("cart_items").delete().eq("cart_id", cart_id))
 
 @traceable
-def create_order_from_cart(user_id: int, customer_name: str, customer_email: str) -> dict:
-    """کل عملیات داخل یک Postgres function (تراکنش اتمی) انجام می‌شود؛ migrations/001 را ببینید."""
+def create_order_from_cart(
+    user_id: int, customer_name: str, customer_email: str,
+    phone: str = "", address: str = "", note: str = "",
+) -> dict:
+    """سفارش اتمی با RPC ساخته می‌شود؛ بعد تلفن/آدرس روی همان سفارش ثبت می‌شود."""
     try:
         res = _execute(sb().rpc("create_order_from_cart", {
             "p_user_id": user_id,
@@ -160,7 +163,18 @@ def create_order_from_cart(user_id: int, customer_name: str, customer_email: str
         if "empty_cart" in str(e):
             raise ValueError("empty_cart") from e
         raise
-    return res.data[0] if isinstance(res.data, list) else res.data
+    order = res.data[0] if isinstance(res.data, list) else res.data
+
+    # سفارش همین‌جا ساخته شده؛ شکست در ذخیره‌ی جزئیات نباید کاربر را به «سفارش ثبت نشد» برساند.
+    try:
+        _execute(
+            sb().table("orders")
+            .update({"phone": phone, "delivery_address": address, "delivery_note": note or None})
+            .eq("id", order["id"]).eq("user_id", user_id)
+        )
+    except Exception:
+        logger.exception("order %s created but delivery details were not saved", order["id"])
+    return order
 
 @traceable
 def get_order_for_user(order_id: int, user_id: int) -> dict | None:

@@ -57,3 +57,5 @@ JWT_AUDIENCE: str = os.environ.get("JWT_AUDIENCE", "restaurant-ai-backend")
 FRONTEND_ORIGIN: str = os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000")
 
 RESTAURANT_SUPPORT_PHONE: str = os.environ.get("RESTAURANT_SUPPORT_PHONE", "09123456789")
+
+DEFAULT_PHONE_REGION = "AF"

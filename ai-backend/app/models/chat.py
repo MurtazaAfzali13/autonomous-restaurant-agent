@@ -7,7 +7,8 @@ class ChatRequest(BaseModel):
     اگر کلاینتی این فیلدها را بفرستد، نادیده گرفته می‌شوند.
     """
     message: str = Field(min_length=1, max_length=1000)
-    resume: bool = False  # True یعنی این پیام پاسخ به یک سوال HITL (تایید سبد/رزرو) است
+    resume: bool = False 
+    details: dict | None = None
 
 
 class ChatMessageResponse(BaseModel):

@@ -22,11 +22,31 @@ export interface ChatMessage {
   createdAt: number;
 }
 
+// فیلدهای فرم تاییدیه‌ی سفارش (از interrupt بک‌اند می‌آیند)
+export interface CheckoutField {
+  name: "phone" | "address" | "note";
+  label: string;
+  type: "tel" | "textarea" | "text";
+  required: boolean;
+}
+
+// آنچه همراه «yes» به بک‌اند فرستاده می‌شود
+export interface CheckoutDetails {
+  phone: string;
+  address: string;
+  note?: string;
+}
+
+// خطاهای اعتبارسنجی سرور به‌ازای هر فیلد، مثلاً { phone: "شماره تلفن اشتباه است." }
+export type FieldErrors = Record<string, string>;
+
 export interface CheckoutInterruptData {
   type: "confirm_checkout";
   summary: string;
   total: number;
   question: string;
+  // اختیاری: تاییدیه‌های قدیمیِ مانده در checkpointer فیلد ندارند
+  fields?: CheckoutField[];
 }
 
 export interface RoomBookingInterruptData {
