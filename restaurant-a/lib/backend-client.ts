@@ -1,5 +1,9 @@
 // lib/backend-client.ts  (فقط در کامپوننت‌های 'use client' استفاده شود)
-import type { ChatHistoryResponse } from "@/components/chat-widget/types";
+import type {
+  ChatApiResponse,
+  ChatHistoryResponse,
+  CheckoutDetails,
+} from "@/components/chat-widget/types";
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_CHAT_API_URL ?? "http://127.0.0.1:8000";
 
@@ -43,33 +47,55 @@ export async function backendFetch(path: string, init: RequestInit = {}): Promis
   return res;
 }
 
-export type ChatReply =
-  | { type: "message"; content: string; remaining: number | null }
-  | { type: "interrupt"; data: any; remaining?: number | null };
+export type ChatReply = ChatApiResponse;
 
 export class DailyLimitError extends Error {}
 
+/** خطای اعتبارسنجی فیلدهای فرم (۴۲۲ با detail.errors از بک‌اند). */
+export class FieldValidationError extends Error {
+  constructor(public errors: Record<string, string>) {
+    super("VALIDATION");
+  }
+}
+
 // detail در FastAPI گاهی رشته است و در خطای 422 آرایه‌ای از آبجکت‌ها؛ هر دو را به متن خوانا تبدیل می‌کنیم.
-async function readError(res: Response): Promise<string> {
-  const body = await res.json().catch(() => null);
-  const detail = body?.detail;
+function detailToText(detail: unknown, status: number): string {
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) {
     return detail
       .map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).join(".")}: ${d.msg ?? "invalid"}`)
       .join("; ");
   }
-  return `Server error (${res.status})`;
+  return `Server error (${status})`;
 }
 
-export async function sendChat(message: string, resume = false): Promise<ChatReply> {
+async function readError(res: Response): Promise<string> {
+  const body = await res.json().catch(() => null);
+  return detailToText(body?.detail, res.status);
+}
+
+export async function sendChat(
+  message: string,
+  resume = false,
+  details?: CheckoutDetails
+): Promise<ChatReply> {
   // عمداً user_id / name / email نمی‌فرستیم؛ هویت از توکن است.
   const res = await backendFetch("/chat", {
     method: "POST",
-    body: JSON.stringify({ message, resume }),
+    body: JSON.stringify({ message, resume, ...(details ? { details } : {}) }),
   });
+
   if (res.status === 429) throw new DailyLimitError((await res.json()).detail);
-  if (!res.ok) throw new Error(await readError(res));
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    // ۴۲۲ ی خودِ ما: { detail: { errors: { phone: "...", address: "..." } } }
+    const fieldErrors = body?.detail?.errors;
+    if (res.status === 422 && fieldErrors && typeof fieldErrors === "object") {
+      throw new FieldValidationError(fieldErrors as Record<string, string>);
+    }
+    throw new Error(detailToText(body?.detail, res.status));
+  }
   return res.json();
 }
 

@@ -151,8 +151,8 @@ export function ChatModal({ open, onClose, session }: Props) {
                 <CheckoutConfirmCard
                   data={pendingCheckout}
                   disabled={isThinking}
-                  onConfirm={() => resolveCheckout(true)}
-                  onCancel={() => resolveCheckout(false)}
+                  onConfirm={(details) => resolveCheckout(true, details)}
+                  onCancel={() => void resolveCheckout(false)}
                 />
               )}
 
@@ -160,8 +160,8 @@ export function ChatModal({ open, onClose, session }: Props) {
                 <RoomBookingConfirmCard
                   data={pendingCheckout}
                   disabled={isThinking}
-                  onConfirm={() => resolveCheckout(true)}
-                  onCancel={() => resolveCheckout(false)}
+                  onConfirm={() => void resolveCheckout(true)}
+                  onCancel={() => void resolveCheckout(false)}
                 />
               )}
 
@@ -187,7 +187,7 @@ export function ChatModal({ open, onClose, session }: Props) {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   dir="ltr"
-                  placeholder={pendingCheckout ? "Please select from the buttons above" : "Type your message..."}
+                  placeholder={pendingCheckout ? "Please complete the confirmation above" : "Type your message..."}
                   disabled={isBusy || !!pendingCheckout}
                   className="
                     flex-1 rounded-full border border-sky-200 bg-white px-4 py-2.5

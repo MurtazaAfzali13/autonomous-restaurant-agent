@@ -4,6 +4,7 @@ import weakref
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from langgraph.types import Command
+from pydantic import ValidationError
 
 from app import db
 from app.auth import CurrentUser, get_current_user
@@ -11,6 +12,7 @@ from app.config import GRAPH_RECURSION_LIMIT, MAX_MESSAGES_PER_DAY, MAX_STORED_T
 from app.graph.cards import collect_turn_cards
 from app.graph.history import build_history, prune_state
 from app.models.chat import ChatRequest
+from app.validators import CheckoutDetails, is_yes
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -33,6 +35,28 @@ def _pending_interrupt(snapshot):
     return None
 
 
+def _build_resume_value(pending, req: ChatRequest):
+    """
+    برای تاییدیه‌ی checkout با پاسخ «yes»، شماره تلفن و آدرس را قبل از resume اعتبارسنجی می‌کند.
+    اگر نامعتبر باشد 422 برمی‌گردد و interrupt همچنان در انتظار می‌ماند (گراف اجرا نمی‌شود).
+    """
+    if isinstance(pending, dict) and pending.get("type") == "confirm_checkout" and is_yes(req.message):
+        try:
+            details = CheckoutDetails(**(req.details or {}))
+        except ValidationError as e:
+            errors: dict[str, str] = {}
+            for err in e.errors():
+                field = str(err["loc"][0]) if err["loc"] else "form"
+                errors[field] = (
+                    "این فیلد الزامی است."
+                    if err["type"] == "missing"
+                    else err["msg"].removeprefix("Value error, ")
+                )
+            raise HTTPException(status_code=422, detail={"errors": errors})
+        return {"confirmed": True, **details.model_dump()}
+    return req.message
+
+
 @router.post("")
 async def chat(req: ChatRequest, request: Request, user: CurrentUser = Depends(get_current_user)):
     graph = request.app.state.graph
@@ -52,8 +76,9 @@ async def chat(req: ChatRequest, request: Request, user: CurrentUser = Depends(g
             if req.resume:
                 if pending is None:
                     raise HTTPException(status_code=409, detail="هیچ تاییدیه‌ی در انتظاری وجود ندارد.")
+                resume_value = _build_resume_value(pending, req)
                 # resume فقط نود confirm را اجرا می‌کند (بدون LLM)، پس از سهمیه کم نمی‌شود.
-                result = await asyncio.to_thread(graph.invoke, Command(resume=req.message), config)
+                result = await asyncio.to_thread(graph.invoke, Command(resume=resume_value), config)
             else:
                 if pending is not None:
                     return {"type": "interrupt", "data": pending, "cards": []}
@@ -136,5 +161,3 @@ async def clear_history(request: Request, user: CurrentUser = Depends(get_curren
     async with _thread_lock(thread_id):  # صبر می‌کند تا درخواست در حال اجرا تمام شود
         await asyncio.to_thread(delete_thread, thread_id)
     return {"status": "ok"}
-
-

@@ -2,8 +2,21 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { sendChat, fetchHistory, deleteHistory, DailyLimitError } from "@/lib/backend-client";
-import type { ChatApiResponse, ChatCard, ChatMessage, PendingInterrupt } from "./types";
+import {
+  sendChat,
+  fetchHistory,
+  deleteHistory,
+  DailyLimitError,
+  FieldValidationError,
+} from "@/lib/backend-client";
+import type {
+  ChatApiResponse,
+  ChatCard,
+  ChatMessage,
+  CheckoutDetails,
+  FieldErrors,
+  PendingInterrupt,
+} from "./types";
 
 const TYPEWRITER_MS_PER_CHAR = 12;
 
@@ -97,7 +110,7 @@ export function useChatSession() {
       setStatus("thinking");
 
       try {
-        const data = (await sendChat(text, resume)) as ChatApiResponse;
+        const data = await sendChat(text, resume);
         handleApiResponse(data);
         window.dispatchEvent(new Event("cart:refresh"));
         setStatus("idle");
@@ -123,19 +136,48 @@ export function useChatSession() {
     [appendMessage, handleApiResponse]
   );
 
+  /**
+   * پاسخ به کارت تاییدیه (سفارش یا رزرو).
+   * - کارت تا موفقیت سرور باز می‌ماند؛ اگر شماره/آدرس نامعتبر باشد، خطاهای هر فیلد برگردانده می‌شود
+   *   (و کارت همان‌طور می‌ماند) تا کاربر اصلاح کند.
+   * - در موفقیت (یا لغو) null برمی‌گرداند.
+   */
   const resolveCheckout = useCallback(
-    (confirmed: boolean) => {
-      const answer = confirmed ? "yes" : "no";
-      appendMessage({
-        id: uid(),
-        role: "user",
-        content: confirmed ? "✅ I confirm" : "❌ Cancel",
-        createdAt: Date.now(),
-      });
-      setPendingCheckout(null);
-      void send(answer, true);
+    async (confirmed: boolean, details?: CheckoutDetails): Promise<FieldErrors | null> => {
+      setErrorText(null);
+      setStatus("thinking");
+      try {
+        const data = await sendChat(confirmed ? "yes" : "no", true, confirmed ? details : undefined);
+        appendMessage({
+          id: uid(),
+          role: "user",
+          content: confirmed ? "✅ I confirm" : "❌ Cancel",
+          createdAt: Date.now(),
+        });
+        setPendingCheckout(null);
+        handleApiResponse(data);
+        window.dispatchEvent(new Event("cart:refresh"));
+        setStatus("idle");
+        return null;
+      } catch (err) {
+        if (err instanceof FieldValidationError) {
+          setStatus("idle");
+          return err.errors;
+        }
+        if (err instanceof DailyLimitError) {
+          setStatus("limited");
+          return null;
+        }
+        setStatus("error");
+        if (err instanceof Error && err.message === "NOT_LOGGED_IN") {
+          setErrorText("Please log in to use the assistant.");
+        } else {
+          setErrorText(err instanceof Error ? err.message : "Could not connect to the server.");
+        }
+        return null;
+      }
     },
-    [appendMessage, send]
+    [appendMessage, handleApiResponse]
   );
 
   /** گفتگوی جدید: حافظه‌ی چت روی سرور پاک می‌شود. سقف روزانه‌ی پیام ریست نمی‌شود. */

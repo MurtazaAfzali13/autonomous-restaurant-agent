@@ -1,14 +1,19 @@
 from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
+from pydantic import ValidationError
+
 from app.graph.state import AgentState
+from app.validators import CheckoutDetails
 from app import db
 
 _YES = ("yes", "y", "confirm", "بله", "آره", "تایید")
 
 
 def confirm_checkout_node(state: AgentState):
-    """ 
+    """
     Order verification before checkout ensures data consistency in persistent conversations after user delays.
+    The user must also provide a valid phone number and delivery address (validated in the router
+    before resuming, and re-validated here as a second line of defence).
     """
     pending = state["pending_checkout"]
 
@@ -16,11 +21,31 @@ def confirm_checkout_node(state: AgentState):
         "type": "confirm_checkout",
         "summary": pending["summary"],
         "total": pending["total"],
-        "question": f"Your cart:\n{pending['summary']}\nTotal: ${pending['total']}\nShall I place the order? (yes/no)",
+        "fields": [
+            {"name": "phone", "label": "Phone number", "type": "tel", "required": True},
+            {"name": "address", "label": "Delivery address", "type": "textarea", "required": True},
+            {"name": "note", "label": "Note (optional)", "type": "text", "required": False},
+        ],
+        "question": (
+            f"Your cart:\n{pending['summary']}\nTotal: ${pending['total']}\n"
+            "Please enter your phone number and exact address, then confirm."
+        ),
     })
 
+    # فقط پاسخ dict با confirmed=True و جزئیات معتبر مجاز به ثبت سفارش است.
+    details = None
+    confirmed = False
+    if isinstance(user_response, dict) and user_response.get("confirmed") is True:
+        try:
+            details = CheckoutDetails(
+                **{k: user_response.get(k) or "" for k in ("phone", "address", "note")}
+            )
+            confirmed = True
+        except ValidationError:
+            confirmed = False
+
     last_order_id = state.get("last_order_id")
-    if str(user_response).strip().lower() in _YES:
+    if confirmed:
         try:
             live_items = db.get_cart_items(pending["user_id"])
             live_lines = [f"- {i['meals']['title']} × {i['quantity']}" for i in live_items]
@@ -36,7 +61,8 @@ def confirm_checkout_node(state: AgentState):
                 )
             else:
                 order = db.create_order_from_cart(
-                    pending["user_id"], pending["customer_name"], pending["customer_email"]
+                    pending["user_id"], pending["customer_name"], pending["customer_email"],
+                    phone=details.phone, address=details.address, note=details.note,
                 )
                 content = f"🎉 Order placed! Your order number is: {order['id']}"
                 last_order_id = order["id"]
@@ -56,7 +82,7 @@ def confirm_checkout_node(state: AgentState):
 
 def confirm_room_booking_node(state: AgentState):
     """
-   Room price verification before booking ensures consistent pricing in persistent conversations after user delays.
+    Room price verification before booking ensures consistent pricing in persistent conversations after user delays.
     """
     pending = state["pending_room_booking"]
 
