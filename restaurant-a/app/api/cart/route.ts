@@ -1,83 +1,78 @@
 import { NextResponse } from "next/server";
-import { supabase, getUserId } from "@/lib/cart-server";
-import { validateCheckout } from "@/lib/checkout-validation";
+import { supabase, getUserId, getActiveCartId } from "@/lib/cart-server";
 
 export const dynamic = "force-dynamic";
 
-/**
- * ثبت سفارش از سبد خرید ذخیره‌شده در دیتابیس.
- * - هویت از نشست سرور می‌آید (نه از body).
- * - قیمت‌ها و آیتم‌ها از دیتابیس خوانده می‌شوند؛ items/price ارسالی کلاینت نادیده گرفته می‌شود.
- * - تلفن/آدرس سمت سرور اعتبارسنجی می‌شود (۴۲۲ + errors برای هر فیلد).
- */
+export async function GET() {
+  const userId = await getUserId();
+  if (!userId) return NextResponse.json({ items: [] });
+
+  const cartId = await getActiveCartId(userId);
+  if (!cartId) return NextResponse.json({ items: [] });
+
+  const { data, error } = await supabase
+    .from("cart_items")
+    .select("id, meal_id, quantity, price, meals(*)")
+    .eq("cart_id", cartId)
+    .order("id");
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  // خروجی دقیقاً به شکل CartItem = Meal + quantity
+  const items = (data ?? []).map((r: any) => ({
+    ...r.meals,
+    id: r.meal_id,
+    price: Number(r.price),
+    quantity: r.quantity,
+  }));
+  return NextResponse.json({ items });
+}
+
+// delta مثبت = اضافه کردن، منفی = کم کردن (حداقل ۱، مثل reducer فرانت)
 export async function POST(req: Request) {
   const userId = await getUserId();
-  if (!userId) {
-    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const body = await req.json();
+  const mealId = Number(body.mealId);
+  const delta = Number(body.delta);
+  if (!Number.isInteger(mealId) || !Number.isInteger(delta) || delta === 0) {
+    return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   }
 
-  const body = await req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
-    return NextResponse.json({ success: false, error: "Invalid payload" }, { status: 400 });
-  }
-
-  const result = validateCheckout({
-    phone: body.phone,
-    address: body.address,
-    note: body.note,
-  });
-  if (!result.ok) {
-    return NextResponse.json({ success: false, errors: result.errors }, { status: 422 });
-  }
-  const { phone, address, note } = result.value;
-
-  // نام و ایمیل از جدول users (قابل اعتماد)، نه از body
-  const { data: user } = await supabase
-    .from("users")
-    .select("email, firstname, lastname")
-    .eq("id", userId)
+  const cartId = (await getActiveCartId(userId, true))!;
+  const { data: existing } = await supabase
+    .from("cart_items")
+    .select("id, quantity")
+    .eq("cart_id", cartId)
+    .eq("meal_id", mealId)
     .maybeSingle();
-  if (!user?.email) {
-    return NextResponse.json({ success: false, error: "User not found" }, { status: 401 });
+
+  if (existing) {
+    const q = Math.max(existing.quantity + delta, 1);
+    await supabase.from("cart_items").update({ quantity: q }).eq("id", existing.id);
+  } else if (delta > 0) {
+    const { data: meal } = await supabase.from("meals").select("price").eq("id", mealId).single();
+    if (!meal) return NextResponse.json({ error: "Meal not found" }, { status: 404 });
+    await supabase
+      .from("cart_items")
+      .insert({ cart_id: cartId, meal_id: mealId, quantity: delta, price: meal.price });
   }
-  const customerName = `${user.firstname ?? ""} ${user.lastname ?? ""}`.trim() || "Customer";
+  return NextResponse.json({ ok: true });
+}
 
-  // همان Postgres function اتمی که چت‌بات هم استفاده می‌کند: سفارش را از سبد فعال می‌سازد.
-  const { data, error } = await supabase.rpc("create_order_from_cart", {
-    p_user_id: userId,
-    p_customer_name: customerName,
-    p_customer_email: user.email,
-  });
+// با mealId: حذف یک غذا | بدون mealId: خالی کردن کل کارت
+export async function DELETE(req: Request) {
+  const userId = await getUserId();
+  if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (error) {
-    if (String(error.message).includes("empty_cart")) {
-      return NextResponse.json({ success: false, error: "Your cart is empty." }, { status: 409 });
-    }
-    console.error("create_order_from_cart failed:", error);
-    return NextResponse.json(
-      { success: false, error: "Could not place your order. Please try again." },
-      { status: 500 }
-    );
-  }
+  const cartId = await getActiveCartId(userId);
+  if (!cartId) return NextResponse.json({ ok: true });
 
-  const order = Array.isArray(data) ? data[0] : data;
-  if (!order?.id) {
-    console.error("create_order_from_cart returned no order:", data);
-    return NextResponse.json(
-      { success: false, error: "Could not place your order. Please try again." },
-      { status: 500 }
-    );
-  }
+  const raw = new URL(req.url).searchParams.get("mealId");
+  let q = supabase.from("cart_items").delete().eq("cart_id", cartId);
+  if (raw !== null) q = q.eq("meal_id", Number(raw));
+  await q;
 
-  // سفارش ساخته شده؛ شکست ذخیره‌ی جزئیات نباید کاربر را به «ثبت نشد» برساند (فقط لاگ می‌شود).
-  const { error: detailsError } = await supabase
-    .from("orders")
-    .update({ phone, delivery_address: address, delivery_note: note || null })
-    .eq("id", order.id)
-    .eq("user_id", userId);
-  if (detailsError) {
-    console.error(`order ${order.id} created but delivery details were not saved:`, detailsError);
-  }
-
-  return NextResponse.json({ success: true, orderId: order.id });
+  return NextResponse.json({ ok: true });
 }

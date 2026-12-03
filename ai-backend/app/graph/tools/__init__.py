@@ -9,6 +9,7 @@ from app.graph.tools.room_tools import (
     cancel_reservation,
     list_my_reservations,
 )
+from app.graph.tools.venue_tools import get_venue_info
 
 TOOLS = [
     search_menu,
@@ -24,6 +25,7 @@ TOOLS = [
     check_reservation_status,
     cancel_reservation,
     list_my_reservations,
+    get_venue_info,
 ]
 
 __all__ = [
@@ -41,4 +43,5 @@ __all__ = [
     "check_reservation_status",
     "cancel_reservation",
     "list_my_reservations",
+    "get_venue_info",
 ]

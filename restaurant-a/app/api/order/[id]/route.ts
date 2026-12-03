@@ -21,6 +21,7 @@ const ALLOWED_STATUSES: OrderStatus[] = [
 
 // ========================================
 // GET - دریافت جزئیات سفارش
+// فقط ادمین یا صاحب سفارش (تلفن و آدرس مشتری حساس‌اند)
 // ========================================
 
 export async function GET(
@@ -52,6 +53,38 @@ export async function GET(
       .single();
 
     if (orderError || !order) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Order not found",
+        },
+        { status: 404 }
+      );
+    }
+
+    // -----------------------------
+    // بررسی دسترسی: ادمین یا صاحب سفارش
+    // (با ایمیل چک می‌شود چون سفارش‌های قدیمی user_id ندارند)
+    // -----------------------------
+
+    const session = await getServerSession(authOptions);
+    const viewer = session?.user as any;
+
+    if (!viewer?.email) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Unauthorized",
+        },
+        { status: 401 }
+      );
+    }
+
+    const isAdmin = viewer.role === "admin";
+    const isOwner = order.customer_email === viewer.email;
+
+    if (!isAdmin && !isOwner) {
+      // همان پیام «Order not found» تا وجود سفارش دیگران لو نرود
       return NextResponse.json(
         {
           success: false,
